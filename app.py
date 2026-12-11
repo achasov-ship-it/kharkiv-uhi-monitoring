@@ -1,4 +1,5 @@
 import base64
+import hmac
 import json
 import os
 from datetime import date, timedelta
@@ -34,6 +35,37 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
+# Проверка прав администратора через st.secrets["admin_password"]
+def check_admin_access() -> bool:
+    if st.session_state.get("is_admin", False):
+        return True
+
+    # Получаем пароль из Streamlit Secrets (или fallback для локального теста)
+    expected_pwd = None
+    try:
+        if "admin_password" in st.secrets:
+            expected_pwd = str(st.secrets["admin_password"])
+    except Exception:
+        pass
+
+    if not expected_pwd:
+        expected_pwd = os.environ.get("ADMIN_PASSWORD", "kharkiv2026")
+
+    with st.expander("🔐 Розширений доступ (вибір дат)", expanded=False):
+        pwd_input = st.text_input(
+            "Пароль адміністратора:",
+            type="password",
+            key="admin_pwd_input",
+            placeholder="Введіть пароль..."
+        )
+        if st.button("Увійти", use_container_width=True):
+            if hmac.compare_digest(pwd_input, expected_pwd):
+                st.session_state["is_admin"] = True
+                st.rerun()
+            else:
+                st.error("Невірний пароль")
+    return False
+
 # 2. Загрузка локальных данных без устаревающего кеша
 def load_data():
     if not os.path.exists("kharkiv_lst_report.csv") or not os.path.exists("kharkiv_lst.gpkg"):
@@ -68,84 +100,94 @@ with st.sidebar:
     
     st.divider()
     
-    # Выбор дат прямо в интерфейсе
-    st.subheader("📅 Вибір дати або періоду")
-    date_mode = st.radio(
-        "Режим вибірки:",
-        options=[
-            "Авто (останні 2 тижні / свіжий знімок)",
-            "Конкретна дата прольоту",
-            "Довільний діапазон дат (медіана)"
-        ],
-        index=0
-    )
+    is_admin = check_admin_access()
 
-    today = date.today()
+    if is_admin:
+        col_adm1, col_adm2 = st.columns([2, 1])
+        with col_adm1:
+            st.caption("🔓 Режим адміністратора")
+        with col_adm2:
+            if st.button("Вийти", use_container_width=True):
+                st.session_state["is_admin"] = False
+                st.rerun()
 
-    if date_mode == "Авто (останні 2 тижні / свіжий знімок)":
-        if st.button("🔄 Оновити актуальні дані", use_container_width=True):
-            with st.spinner("Запит до Google Earth Engine..."):
-                try:
-                    monitor_kharkiv.run_monitoring(mode='auto')
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Помилка: {e}")
-
-    elif date_mode == "Конкретна дата прольоту":
-        search_range = st.date_input(
-            "Діапазон пошуку ясних знімків:",
-            value=(today - timedelta(days=240), today),
-            max_value=today
+        st.subheader("📅 Вибір дати або періоду")
+        date_mode = st.radio(
+            "Режим вибірки:",
+            options=[
+                "Авто (останні 2 тижні / свіжий знімок)",
+                "Конкретна дата прольоту",
+                "Довільний діапазон дат (медіана)"
+            ],
+            index=0
         )
-        if isinstance(search_range, tuple) and len(search_range) == 2:
-            s_str = search_range[0].strftime('%Y-%m-%d')
-            e_str = search_range[1].strftime('%Y-%m-%d')
-            try:
-                scenes = fetch_scenes_cached(s_str, e_str)
-            except Exception as e:
-                scenes = []
-                st.error(f"Помилка пошуку сцен: {e}")
 
-            if scenes:
-                scene_labels = [
-                    f"{sc['date']} ({sc['satellite']} • чистота {sc['clear_pct']}%)"
-                    for sc in scenes
-                ]
-                chosen_label = st.selectbox("Оберіть доступний знімок:", options=scene_labels)
-                chosen_date = chosen_label.split(" ")[0]
-                if st.button("🛰️ Завантажити обраний знімок", use_container_width=True, type="primary"):
-                    with st.spinner(f"Обробка знімка за {chosen_date}..."):
-                        try:
-                            monitor_kharkiv.run_monitoring(end_str=chosen_date, mode='single')
-                            st.rerun()
-                        except Exception as e:
-                            st.error(f"Помилка: {e}")
-            else:
-                st.warning("У цьому діапазоні немає безхмарних знімків над Харковом. Розширте дати пошуку.")
+        today = date.today()
 
-    elif date_mode == "Довільний діапазон дат (медіана)":
-        custom_range = st.date_input(
-            "Оберіть початок і кінець періоду:",
-            value=(today - timedelta(days=90), today - timedelta(days=60)),
-            max_value=today
-        )
-        if isinstance(custom_range, tuple) and len(custom_range) == 2:
-            c_start = custom_range[0].strftime('%Y-%m-%d')
-            c_end = custom_range[1].strftime('%Y-%m-%d')
-            if st.button("📊 Розрахувати за обраний період", use_container_width=True, type="primary"):
-                with st.spinner(f"Розрахунок композиту за {c_start} — {c_end}..."):
+        if date_mode == "Авто (останні 2 тижні / свіжий знімок)":
+            if st.button("🔄 Оновити актуальні дані", use_container_width=True):
+                with st.spinner("Запит до Google Earth Engine..."):
                     try:
-                        monitor_kharkiv.run_monitoring(start_str=c_start, end_str=c_end, mode='range')
+                        monitor_kharkiv.run_monitoring(mode='auto')
                         st.rerun()
                     except Exception as e:
                         st.error(f"Помилка: {e}")
 
-    st.divider()
+        elif date_mode == "Конкретна дата прольоту":
+            search_range = st.date_input(
+                "Діапазон пошуку ясних знімків:",
+                value=(today - timedelta(days=240), today),
+                max_value=today
+            )
+            if isinstance(search_range, tuple) and len(search_range) == 2:
+                s_str = search_range[0].strftime('%Y-%m-%d')
+                e_str = search_range[1].strftime('%Y-%m-%d')
+                try:
+                    scenes = fetch_scenes_cached(s_str, e_str)
+                except Exception as e:
+                    scenes = []
+                    st.error(f"Помилка пошуку сцен: {e}")
+
+                if scenes:
+                    scene_labels = [
+                        f"{sc['date']} ({sc['satellite']} • чистота {sc['clear_pct']}%)"
+                        for sc in scenes
+                    ]
+                    chosen_label = st.selectbox("Оберіть доступний знімок:", options=scene_labels)
+                    chosen_date = chosen_label.split(" ")[0]
+                    if st.button("🛰️ Завантажити обраний знімок", use_container_width=True, type="primary"):
+                        with st.spinner(f"Обробка знімка за {chosen_date}..."):
+                            try:
+                                monitor_kharkiv.run_monitoring(end_str=chosen_date, mode='single')
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Помилка: {e}")
+                else:
+                    st.warning("У цьому діапазоні немає безхмарних знімків над Харковом. Розширте дати пошуку.")
+
+        elif date_mode == "Довільний діапазон дат (медіана)":
+            custom_range = st.date_input(
+                "Оберіть початок і кінець періоду:",
+                value=(today - timedelta(days=90), today - timedelta(days=60)),
+                max_value=today
+            )
+            if isinstance(custom_range, tuple) and len(custom_range) == 2:
+                c_start = custom_range[0].strftime('%Y-%m-%d')
+                c_end = custom_range[1].strftime('%Y-%m-%d')
+                if st.button("📊 Розрахувати за обраний період", use_container_width=True, type="primary"):
+                    with st.spinner(f"Розрахунок композиту за {c_start} — {c_end}..."):
+                        try:
+                            monitor_kharkiv.run_monitoring(start_str=c_start, end_str=c_end, mode='range')
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Помилка: {e}")
+
+        st.divider()
 
 df, gdf, meta, img_data_uri = load_data()
 
 if df is None:
-    st.error("⚠️ Файли даних не знайдено! Натисніть «Оновити актуальні дані» на бічній панелі або запустіть `python monitor_kharkiv.py`.")
+    st.error("⚠️ Файли даних не знайдено! Увійдіть у режим адміністратора на бічній панелі та оновіть дані.")
     st.stop()
 
 with st.sidebar:
