@@ -1,0 +1,11 @@
+earthengine-api
+geopandas
+pandas
+numpy
+matplotlib
+streamlit
+folium
+streamlit-folium
+plotly
+pyogrio
+shapely
